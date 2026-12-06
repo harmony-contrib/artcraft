@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::path::PathBuf;
 
-use crate::Branding;
+use crate::{eframe, Branding};
 
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
@@ -529,7 +529,7 @@ impl ArtcraftApp {
     }
   }
 
-  #[cfg(not(target_env = "ohos"))]
+  #[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
   fn download(&mut self, tokens: &[String]) {
     let items: Vec<FeedItem> = tokens.iter().filter_map(|t| self.find_item(t).cloned()).collect();
     match items.as_slice() {
@@ -554,9 +554,9 @@ impl ArtcraftApp {
     }
   }
 
-  #[cfg(target_env = "ohos")]
+  #[cfg(any(target_env = "ohos", not(feature = "upstream-branding")))]
   fn download(&mut self, _tokens: &[String]) {
-    self.toasts.error("Saving files requires a native OpenHarmony file picker.");
+    self.toasts.error("Saving files requires a native file picker from the host.");
   }
 
   fn find_item(&self, token: &str) -> Option<&FeedItem> {
@@ -1048,7 +1048,7 @@ impl ScreenshotRequest {
 }
 
 /// `artcraft_<token>.<ext>`, the extension taken from the URL.
-#[cfg(not(target_env = "ohos"))]
+#[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
 fn file_name_for(item: &FeedItem) -> String {
   let fallback = match item.kind {
     MediaKind::Image => "png",

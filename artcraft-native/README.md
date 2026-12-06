@@ -36,9 +36,9 @@ artcraft_native = { git = "https://github.com/harmony-contrib/artcraft.git", bra
 
 Pin `rev` to a tested commit for production. The consuming workspace must retain the root
 `[patch.crates-io]` entries for egui 0.37 (`richerfu/egui` at
-`42760ab8470178ea3a955a194dad0a3ecadfb26f`) and winit (`richerfu/winit` at
-`fe8cbb2e689b519b9282bc29b84c8ea6bc9df313`): Cargo ignores patches declared by dependencies.
-These pins match the Zaoyu workspace. SVG rendering uses resvg 0.47.
+`19a7f5cdc23ee37454baa4a8656a153d30fe7866`) and winit (`richerfu/winit` at
+`3b4a92749d0a167665c1805f0db9138b177e4ba8`): Cargo ignores patches declared by dependencies.
+SVG rendering uses resvg 0.47.
 
 Construct the app in the host's eframe creation callback:
 
@@ -63,7 +63,8 @@ handle egui platform output, including URL opening and clipboard text.
 Disabling it removes the upstream application icon/default identity; the host's name, PNG and
 attribution appear in the title bar, Home and About UI. Service names and API URLs still identify
 ArtCraft. OpenHarmony loads HarmonyOS Sans SC, TC and Sans from `/system/fonts` as fallbacks for
-all UI font families.
+all UI font families. On desktop, the default feature also enables native file dialogs and
+clipboard image reads.
 
 On OpenHarmony generation uses the ArtCraft API. Direct Midjourney/fal accounts are unavailable:
 the shared desktop router also depends on wreq/BoringSSL via Kinovi and WorldLabs. The desktop
@@ -75,7 +76,7 @@ integration; the OpenHarmony build does not provide those native dialogs.
 With the OHOS Rust target and NDK compiler environment installed:
 
 ```bash
-CARGO_ENCODED_RUSTFLAGS="$(printf '%s\x1f%s\x1f%s\x1f%s' '-C' 'link-arg=--target=aarch64-linux-ohos' '-C' "link-arg=--sysroot=$OHOS_NDK_HOME/native/sysroot")" \
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-C target-feature=+fp16 -C link-arg=--target=aarch64-linux-ohos -C link-arg=--sysroot=$OHOS_NDK_HOME/native/sysroot" \
   cargo check --target aarch64-unknown-linux-ohos -p artcraft_native --lib --no-default-features
 ```
 

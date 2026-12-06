@@ -332,7 +332,7 @@ pub fn attach_from_library(refs: &mut References, kind: RefKind, slot: ImageSlot
 }
 
 /// Asks the user for files of `kinds` (`multiple` for decks).
-#[cfg(not(target_env = "ohos"))]
+#[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
 pub fn pick_files(kinds: &[RefKind], multiple: bool) -> Vec<PathBuf> {
   let mut dialog = rfd::FileDialog::new();
   for kind in kinds {
@@ -404,8 +404,8 @@ impl CostState {
   }
 }
 
-#[cfg(target_env = "ohos")]
+#[cfg(any(target_env = "ohos", not(feature = "upstream-branding")))]
 pub fn pick_files(_kinds: &[RefKind], _multiple: bool) -> Vec<PathBuf> {
-  log::warn!("Native file picking is unavailable on OpenHarmony; use references from the library");
+  log::warn!("Native file picking is unavailable in this build. Use references from the library.");
   Vec::new()
 }

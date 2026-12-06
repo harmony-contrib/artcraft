@@ -421,17 +421,18 @@ fn beat_and_key(ui: &mut Ui, caps: &AudioCaps, s: &mut AudioSettings) {
     widgets::menu_header(ui, "Beat & Key");
     padded(ui, |ui| {
       if caps.bpm {
-        ui.horizontal(|ui| {
-          setting_name(ui, "BPM");
+        let header = ui.horizontal(|ui| {
+          let label = setting_name(ui, "BPM");
           ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             setting_value(ui, &s.bpm.map_or_else(|| "Auto".to_owned(), |b| b.to_string()));
             if s.bpm.is_some() && ui.add(egui::Button::new(egui::RichText::new("Auto").size(11.5).color(theme::ACCENT_INK)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
               s.bpm = None;
             }
           });
+          label.id
         });
         let mut bpm = s.bpm.unwrap_or(DEFAULT_BPM);
-        if full_slider(ui, &mut bpm, BPM_RANGE, 1.0).changed() {
+        if full_slider(ui, header.inner, &mut bpm, BPM_RANGE, 1.0).changed() {
           s.bpm = Some(bpm);
         }
       }
@@ -636,21 +637,22 @@ fn choice_chip(ui: &mut Ui, label: &str, selected: bool, width: f32, tooltip: &s
 
 /// A setting's name, its value at the right, and a slider across the popover.
 fn labeled_slider<N: egui::emath::Numeric>(ui: &mut Ui, name: &str, value: &str, number: &mut N, range: RangeInclusive<N>, step: f64) {
-  ui.horizontal(|ui| {
-    setting_name(ui, name);
+  let header = ui.horizontal(|ui| {
+    let label = setting_name(ui, name);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| setting_value(ui, value));
+    label.id
   });
-  full_slider(ui, number, range, step);
+  full_slider(ui, header.inner, number, range, step);
   ui.add_space(4.0);
 }
 
-fn full_slider<N: egui::emath::Numeric>(ui: &mut Ui, number: &mut N, range: RangeInclusive<N>, step: f64) -> Response {
+fn full_slider<N: egui::emath::Numeric>(ui: &mut Ui, label_id: Id, number: &mut N, range: RangeInclusive<N>, step: f64) -> Response {
   ui.style_mut().spacing.slider_width = ui.available_width();
-  ui.add(egui::Slider::new(number, range).step_by(step).show_value(false))
+  ui.add(egui::Slider::new(number, range).step_by(step).show_value(false)).labelled_by(label_id)
 }
 
-fn setting_name(ui: &mut Ui, name: &str) {
-  ui.label(egui::RichText::new(name).size(12.0).color(theme::MUTED));
+fn setting_name(ui: &mut Ui, name: &str) -> Response {
+  ui.label(egui::RichText::new(name).size(12.0).color(theme::MUTED))
 }
 
 fn setting_value(ui: &mut Ui, value: &str) {

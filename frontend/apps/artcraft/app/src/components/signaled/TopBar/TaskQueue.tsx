@@ -42,6 +42,7 @@ import { useCreditsState } from "@storyteller/credits";
 import { getMetaForTask, cleanupOldEntries } from "./taskEnqueueMeta";
 import { twMerge } from "tailwind-merge";
 import dayjs from "dayjs";
+import { readLastReadAt, writeLastReadAt } from "./taskQueueStorage";
 
 type InProgressTask = {
   id: string;
@@ -164,7 +165,7 @@ const CopyPromptButton = ({ prompt }: { prompt: string }) => {
         aria-label="Copy prompt"
         onClick={(e) => {
           e.stopPropagation();
-          navigator.clipboard.writeText(prompt);
+          void navigator.clipboard.writeText(prompt);
           setCopied(true);
           setTimeout(() => setCopied(false), 3000);
         }}
@@ -511,10 +512,7 @@ export const TaskQueue = () => {
   const [inProgress, setInProgress] = useState<InProgressTask[]>([]);
   const [completed, setCompleted] = useState<CompletedTask[]>([]);
   const [failed, setFailed] = useState<FailedTask[]>([]);
-  const [lastReadAt, setLastReadAt] = useState<number>(() => {
-    const stored = localStorage.getItem("taskQueueLastReadAt");
-    return stored ? parseInt(stored, 10) : 0;
-  });
+  const [lastReadAt, setLastReadAt] = useState<number>(readLastReadAt);
 
   // remove unread state; unread tracking handled via IDs below
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
@@ -869,7 +867,7 @@ export const TaskQueue = () => {
     };
 
     cleanupOldEntries();
-    load();
+    void load();
     const id = setInterval(load, 5000);
 
     // Listen for cover image uploads to refresh and show new thumbnails
@@ -883,17 +881,17 @@ export const TaskQueue = () => {
 
     let unlistenComplete: Promise<UnlistenFn> | null = null;
     let unlistenFailed: Promise<UnlistenFn> | null = null;
-    (async () => {
+    void (async () => {
       // Update immediately when Tauri signals a generation completion
       unlistenComplete = listen("generation-complete-event", () => {
         if (!cancelled) {
-          load();
+          void load();
         }
       });
       // Also update immediately when a generation fails
       unlistenFailed = listen("generation-failed-event", () => {
         if (!cancelled) {
-          load();
+          void load();
           // Refunded credits may take a moment to settle in the database
           setTimeout(() => {
             useCreditsState.getState().fetchFromServer();
@@ -906,10 +904,10 @@ export const TaskQueue = () => {
       clearInterval(id);
       window.removeEventListener("cover-image-uploaded", handleCoverUploaded);
       if (unlistenComplete) {
-        unlistenComplete.then((f) => f());
+        void unlistenComplete.then((f) => f());
       }
       if (unlistenFailed) {
-        unlistenFailed.then((f) => f());
+        void unlistenFailed.then((f) => f());
       }
     };
   }, [
@@ -933,7 +931,7 @@ export const TaskQueue = () => {
     if (open) {
       const now = Date.now();
       setLastReadAt(now);
-      localStorage.setItem("taskQueueLastReadAt", String(now));
+      writeLastReadAt(now);
       setUnreadCompletedIds([]);
     }
   };

@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["upstream-branding"]
-upstream-branding = ["dep:rodio", "eframe/glow"]
+upstream-branding = ["dep:rodio", "eframe/glow", "dep:rfd", "dep:arboard"]
 
 [[bin]]
 name = "artcraft-native"
@@ -28,8 +28,8 @@ tokens.workspace = true
 anyhow.workspace = true
 cookie.workspace = true
 chrono.workspace = true
+craft-image-codecs.workspace = true
 directories = "6.0.0"
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "persistence", "links"] }
 egui = "0.37"
 enums.workspace = true
 # SVG creator icons are rasterized directly with resvg below; egui_extras/svg pins resvg 0.45.
@@ -46,22 +46,30 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"]
 url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
+# The ability chooses its own eframe renderer, even when upstream branding is enabled.
+[target.'cfg(target_env = "ohos")'.dependencies]
+artcraft_native_ohos = { path = "ohos" }
+
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 # Direct provider routing also pulls in wreq/BoringSSL through Kinovi and WorldLabs.
 artcraft_router.workspace = true
 cookie_store_wrapper.workspace = true
 fal_client.workspace = true
 midjourney_client.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "persistence", "links", "accesskit", "wayland", "x11"] }
 open = "5"
-rfd = "0.16"
+rfd = { version = "0.16", default-features = false, features = ["gtk3"], optional = true }
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"], optional = true }
 
-# Pasting images from the clipboard (egui's own clipboard support is text only).
-arboard = { version = "3", default-features = false, features = ["image-data"] }
+# The desktop prompt reads images from the system clipboard.
+arboard = { version = "3", default-features = false, features = ["image-data"], optional = true }
 
 # The Midjourney sign-in window (its login cookies can only be captured inside a browser).
 wry = "0.55"
+
+# At the pinned revision, eframe's macOS window metrics require a renderer module.
+[target.'cfg(target_os = "macos")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features"] }
 
 [dev-dependencies]
 egui_kittest = "0.37"

@@ -1,6 +1,11 @@
 //! Embeddable ArtCraft UI. Hosts can supply their own identity and writable data directory
 //! with [`ArtcraftApp::with_branding`] and run it as an [`eframe::App`].
 
+#[cfg(target_env = "ohos")]
+use artcraft_native_ohos::eframe;
+#[cfg(not(target_env = "ohos"))]
+use eframe;
+
 mod app;
 mod backend;
 mod branding;
