@@ -14,7 +14,7 @@ use crate::backend::{EnqueueMeta, Modality};
 use crate::feed::store::FeedStore;
 use crate::feed::types::MediaKind;
 use crate::models::{self, DEFAULT_PROMPT_MAX, DEFAULT_VIDEO_MODEL, ModelInfo};
-use crate::pages::common::{self, AppRequest, CostState, Env};
+use crate::pages::common::{self, AppRequest, CostState, Env, FilePickTarget};
 use crate::pages::toolbar;
 use crate::prompt_box::deck::{DeckAction, DeckLimits};
 use crate::prompt_box::editor::{self, MentionItem, MentionKind};
@@ -173,8 +173,12 @@ impl CreateVideoPage {
       PromptBoxAction::Deck(deck) => match deck {
         DeckAction::Upload { kinds, slot } => {
           let multiple = slot == ImageSlot::Reference;
-          let paths = common::pick_files(&kinds, multiple);
-          self.add_files(env, &paths, slot, limits);
+          if env.has_file_dialog || cfg!(target_env = "ohos") {
+            env.requests.push(AppRequest::PickFiles { kinds, multiple, target: FilePickTarget::VideoRefs { slot } });
+          } else {
+            let paths = common::pick_files(&kinds, multiple);
+            self.add_files(env, &paths, slot, limits);
+          }
         },
         DeckAction::Library { kind, slot } => {
           let max = match slot {
@@ -228,6 +232,13 @@ impl CreateVideoPage {
         },
       },
     }
+  }
+
+  /// Attaches files returned by an asynchronous host file picker.
+  pub fn add_picked_files(&mut self, env: &mut Env<'_>, paths: &[PathBuf], slot: ImageSlot) {
+    let model = common::selected_model(&env.catalog.video_page, self.settings.model.as_deref(), DEFAULT_VIDEO_MODEL).cloned();
+    let limits = model.as_ref().map(|m| deck_limits(m, env.signed_in));
+    self.add_files(env, paths, slot, limits.as_ref());
   }
 
   /// Routes picked or dropped files (`handleDroppedFiles`): keyframe mode fills the first frame,

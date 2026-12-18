@@ -124,7 +124,7 @@ fn placeholder(ui: &mut Ui, area: Rect, title: &str, text: &str, web_url: Option
   if let Some(url) = web_url {
     child.add_space(20.0);
     if widgets::button(&mut child, Some(Icon::ExternalLink), "Open in web app", widgets::Kind::Primary, 0.0, 40.0).clicked() {
-      child.ctx().open_url(egui::OpenUrl::new_tab(url));
+      crate::services::open_url_or_log(child.ctx(), &url);
     }
   }
 }

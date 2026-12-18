@@ -43,6 +43,17 @@ pub struct Env<'a> {
   pub requests: &'a mut Vec<AppRequest>,
   /// The user's characters, newest first.
   pub characters: &'a [crate::backend::wire::Character],
+  /// True when the embedding host supplies a non-blocking [`crate::Services::file_dialog`] hook.
+  pub has_file_dialog: bool,
+}
+
+/// Destination for files returned by a non-blocking host file picker.
+#[derive(Clone, Debug)]
+pub enum FilePickTarget {
+  ImageRefs { max_images: usize },
+  VideoRefs { slot: ImageSlot },
+  AudioRefs,
+  AudioImageRef,
 }
 
 /// Things only the app can do.
@@ -58,6 +69,11 @@ pub enum AppRequest {
     slot: ImageSlot,
     max: usize,
     page: MediaKind,
+  },
+  PickFiles {
+    kinds: Vec<RefKind>,
+    multiple: bool,
+    target: FilePickTarget,
   },
   MakeVideo {
     token: String,
@@ -352,6 +368,18 @@ pub fn pick_files(kinds: &[RefKind], multiple: bool) -> Vec<PathBuf> {
 
 pub fn file_name(path: &Path) -> String {
   path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned()
+}
+
+/// File-dialog filters matching `kinds` for a host [`crate::Services::file_dialog`] request.
+pub fn file_dialog_filters(kinds: &[RefKind]) -> Vec<crate::FileDialogFilter> {
+  kinds
+    .iter()
+    .map(|kind| match kind {
+      RefKind::Image => crate::FileDialogFilter { name: "Images".to_owned(), extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].into_iter().map(str::to_owned).collect() },
+      RefKind::Video => crate::FileDialogFilter { name: "Videos (MP4)".to_owned(), extensions: vec!["mp4".to_owned()] },
+      RefKind::Audio => crate::FileDialogFilter { name: "Audio".to_owned(), extensions: ["mp3", "wav", "ogg", "flac", "aac", "m4a", "opus"].into_iter().map(str::to_owned).collect() },
+    })
+    .collect()
 }
 
 // --- Cost estimates ---------------------------------------------------------------------------

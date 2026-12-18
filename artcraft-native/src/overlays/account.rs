@@ -52,7 +52,7 @@ impl LoginDialog {
           ui.add_space(10.0);
           ui.horizontal(|ui| {
             if widgets::button(ui, Some(Icon::ExternalLink), "Open page again", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
-              ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+              crate::services::open_url_or_log(ui.ctx(), url);
             }
             if widgets::button(ui, None, "Cancel", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
               action = Some(LoginAction::CancelBrowser);
@@ -149,7 +149,7 @@ pub fn settings_dialog(ctx: &egui::Context, enter_to_generate: &mut bool, userna
         ui.add_space(8.0);
         ui.horizontal(|ui| {
           if widgets::button(ui, Some(Icon::Gem), "Buy credits", widgets::Kind::Accent, 0.0, theme::CONTROL_H).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
+            crate::services::open_url_or_log(ui.ctx(), &format!("{WEB_APP_URL}/pricing"));
           }
           if widgets::button(ui, Some(Icon::LogOut), "Log out", widgets::Kind::Secondary, 0.0, theme::CONTROL_H).clicked() {
             action = Some(SettingsAction::SignOut);

@@ -15,7 +15,7 @@ use crate::backend::{EnqueueMeta, Modality};
 use crate::feed::store::FeedStore;
 use crate::feed::types::MediaKind;
 use crate::models::{self, AudioCaps, Catalog, DEFAULT_AUDIO_MODEL, MUSICAL_KEYS, ModelInfo};
-use crate::pages::common::{self, AppRequest, CostState, Env};
+use crate::pages::common::{self, AppRequest, CostState, Env, FilePickTarget};
 use crate::prompt_box::deck::cover_uv;
 use crate::prompt_box::model_selector::model_selector;
 use crate::prompt_box::pickers;
@@ -180,15 +180,21 @@ impl CreateAudioPage {
   fn row_action(&mut self, action: RowAction, env: &mut Env<'_>, m: &ModelInfo) {
     match action {
       RowAction::AddAudio => {
-        let paths = common::pick_files(&[RefKind::Audio], m.audio_refs_max > 1);
-        self.add_audio(env, m, &paths);
+        if env.has_file_dialog || cfg!(target_env = "ohos") {
+          env.requests.push(AppRequest::PickFiles { kinds: vec![RefKind::Audio], multiple: m.audio_refs_max > 1, target: FilePickTarget::AudioRefs });
+        } else {
+          let paths = common::pick_files(&[RefKind::Audio], m.audio_refs_max > 1);
+          self.add_audio(env, m, &paths);
+        }
       },
       RowAction::AudioFromLibrary => {
         let max = m.audio_refs_max.saturating_sub(self.refs.audios.len()).max(1);
         env.requests.push(AppRequest::PickFromLibrary { kind: RefKind::Audio, slot: ImageSlot::Reference, max, page: MediaKind::Audio });
       },
       RowAction::AddImage => {
-        if let Some(path) = common::pick_files(&[RefKind::Image], false).first() {
+        if env.has_file_dialog || cfg!(target_env = "ohos") {
+          env.requests.push(AppRequest::PickFiles { kinds: vec![RefKind::Image], multiple: false, target: FilePickTarget::AudioImageRef });
+        } else if let Some(path) = common::pick_files(&[RefKind::Image], false).first() {
           self.make_room_for_image(env);
           common::upload_path(env, &mut self.refs, path, RefKind::Image, ImageSlot::Reference);
         }
@@ -223,6 +229,19 @@ impl CreateAudioPage {
     } else if !paths.is_empty() {
       env.toasts.error(format!("Only {} files can be added here", accepted_kinds(m)));
     }
+  }
+
+  /// Attaches audio files returned by an asynchronous host file picker.
+  pub fn add_picked_audio(&mut self, env: &mut Env<'_>, paths: &[PathBuf]) {
+    if let Some(m) = common::selected_model(&env.catalog.audio_page, self.settings.model.as_deref(), DEFAULT_AUDIO_MODEL).cloned() {
+      self.add_audio(env, &m, paths);
+    }
+  }
+
+  /// Attaches an image file returned by an asynchronous host file picker.
+  pub fn add_picked_image(&mut self, env: &mut Env<'_>, path: &std::path::Path) {
+    self.make_room_for_image(env);
+    common::upload_path(env, &mut self.refs, path, RefKind::Image, ImageSlot::Reference);
   }
 
   /// Uploads audio tracks into the free slots (dropping an image reference: they don't mix).

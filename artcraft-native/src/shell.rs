@@ -138,16 +138,15 @@ pub enum ShellAction {
   ToggleSelect,
 }
 
-/// The custom title bar: the ArtCraft mark (home) and the sidebar toggle at the left, the
-/// account and (on Windows and Linux) the caption buttons at the right; the rest drags the window.
-pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle, app_name: &str) -> Option<ShellAction> {
+/// Controls folded into [`page_header`] on platforms with a native OS title bar (OpenHarmony),
+/// avoiding a second stacked chrome bar beneath the system frame.
+pub struct CompactChrome<'a> {
+  pub account: &'a Account<'a>,
+  pub mark: &'a egui::TextureHandle,
+}
+
+fn brand_and_sidebar_controls(ui: &mut Ui, mark: &egui::TextureHandle, app_name: &str) -> Option<ShellAction> {
   let mut action = None;
-  window::title_bar_drag(ui);
-  let rect = ui.max_rect();
-  let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-  let ui = &mut bar;
-  ui.spacing_mut().item_spacing.x = 4.0;
-  ui.add_space(window::leading_inset() + 10.0);
   let (mark_rect, mark_resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
   let hovered = mark_resp.hovered();
   if hovered {
@@ -160,6 +159,49 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle, 
   if widgets::ghost(ui, Icon::PanelLeft, None, "Toggle Sidebar", false).clicked() {
     action = Some(ShellAction::ToggleSidebar);
   }
+  action
+}
+
+fn account_controls(ui: &mut Ui, account: &Account<'_>) -> Option<ShellAction> {
+  let mut action = None;
+  match account.username {
+    Some(_) => {
+      if let Some(a) = account_menu(ui, account) {
+        action = Some(a);
+      }
+      if let Some(credits) = account.credits {
+        if credits_pill(ui, credits).clicked() {
+          crate::services::open_url_or_log(ui.ctx(), &format!("{WEB_APP_URL}/pricing"));
+        }
+      }
+    },
+    None => {
+      if widgets::button(ui, None, "Sign in", widgets::Kind::Primary, 0.0, 28.0).clicked() {
+        action = Some(ShellAction::SignIn);
+      }
+    },
+  }
+  action
+}
+
+fn header_divider(ui: &mut Ui) {
+  let (rect, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+  ui.painter().vline(rect.center().x, rect.y_range(), theme::hairline());
+}
+
+/// The custom title bar: the ArtCraft mark (home) and the sidebar toggle at the left, the
+/// account and (on Windows and Linux) the caption buttons at the right; the rest drags the window.
+pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle, app_name: &str) -> Option<ShellAction> {
+  let mut action = None;
+  window::title_bar_drag(ui);
+  let rect = ui.max_rect();
+  let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+  let ui = &mut bar;
+  ui.spacing_mut().item_spacing.x = 4.0;
+  ui.add_space(window::leading_inset() + 10.0);
+  if let Some(a) = brand_and_sidebar_controls(ui, mark, app_name) {
+    action = Some(a);
+  }
   ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
     ui.spacing_mut().item_spacing.x = 8.0;
     if window::custom_caption_buttons() {
@@ -170,32 +212,19 @@ pub fn titlebar(ui: &mut Ui, account: &Account<'_>, mark: &egui::TextureHandle, 
     } else {
       ui.add_space(12.0);
     }
-    match account.username {
-      Some(_) => {
-        if let Some(a) = account_menu(ui, account) {
-          action = Some(a);
-        }
-        if let Some(credits) = account.credits {
-          if credits_pill(ui, credits).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{WEB_APP_URL}/pricing")));
-          }
-        }
-      },
-      None => {
-        if widgets::button(ui, None, "Sign in", widgets::Kind::Primary, 0.0, 28.0).clicked() {
-          action = Some(ShellAction::SignIn);
-        }
-      },
+    if let Some(a) = account_controls(ui, account) {
+      action = Some(a);
     }
   });
   action
 }
 
 /// The sidebar, flush with the window's left edge. Returns the user's action, if any.
-pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAction> {
+pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>, top_inset: f32) -> Option<ShellAction> {
   let mut action = None;
   let rect = ui.max_rect();
-  let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))));
+  let inner_rect = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 4.0 + top_inset), pos2(rect.right() - 10.0, rect.bottom() - 4.0));
+  let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
   let ui = &mut inner;
   ui.spacing_mut().item_spacing.y = 2.0;
   if nav_row(ui, Page::Home, page == Page::Home) {
@@ -214,7 +243,7 @@ pub fn sidebar(ui: &mut Ui, page: Page, account: &Account<'_>) -> Option<ShellAc
   widgets::section_label(ui, "Resources", theme::SIDEBAR_INK);
   for (label, icon, url) in [("Tutorials", Icon::Play, TUTORIALS_URL), ("Discord", Icon::Globe, DISCORD_URL), ("GitHub", Icon::ExternalLink, GITHUB_URL)] {
     if link_row(ui, label, icon) {
-      ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+      crate::services::open_url_or_log(ui.ctx(), url);
     }
   }
 
@@ -297,14 +326,24 @@ pub struct FeedToggles {
 }
 
 /// The content panel's header: breadcrumbs, and the select, previews and grid/list toggles on
-/// feed pages.
-pub fn page_header(ui: &mut Ui, page: Page, feed_toggles: Option<FeedToggles>, app_name: &str) -> Option<ShellAction> {
+/// feed pages. When `compact` is `Some`, also hosts the brand mark, sidebar toggle and account
+/// controls so no separate window title bar is needed beneath the native OS frame.
+pub fn page_header(ui: &mut Ui, page: Page, feed_toggles: Option<FeedToggles>, app_name: &str, compact: Option<CompactChrome<'_>>) -> Option<ShellAction> {
   let mut action = None;
   let rect = ui.max_rect();
   ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, theme::hairline());
-  let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(20.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+  let pad_x = if compact.is_some() { 14.0 } else { 20.0 };
+  let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(pad_x, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
   let ui = &mut bar;
   ui.spacing_mut().item_spacing.x = 8.0;
+  if let Some(chrome) = &compact {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    if let Some(a) = brand_and_sidebar_controls(ui, chrome.mark, app_name) {
+      action = Some(a);
+    }
+    ui.spacing_mut().item_spacing.x = 8.0;
+    header_divider(ui);
+  }
   let (section, leaf) = page.crumbs();
   widgets::hud(ui, if page == Page::Home { app_name } else { section }, theme::MUTED);
   let (chev, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -313,19 +352,30 @@ pub fn page_header(ui: &mut Ui, page: Page, feed_toggles: Option<FeedToggles>, a
   let (crumb, _) = ui.allocate_exact_size(galley.size() + vec2(12.0, 8.0), Sense::hover());
   ui.painter().rect_filled(crumb, 0.0, theme::INK);
   ui.painter().galley(crumb.center() - galley.size() / 2.0, galley, theme::BG);
-  if let Some(t) = feed_toggles {
+  if feed_toggles.is_some() || compact.is_some() {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-      if let Some(m) = view_toggle(ui, t.mode) {
-        action = Some(ShellAction::SetViewMode(m));
-      }
-      if let Some(playing) = t.autoplay {
-        // Right-to-left: stills first so "play" ends up on the left.
-        if let Some(i) = segmented(ui, &[(Icon::Image, "Still thumbnails", !playing), (Icon::Play, "Play video previews", playing)]) {
-          action = Some(ShellAction::SetAutoplay(i == 1));
+      ui.spacing_mut().item_spacing.x = 8.0;
+      if let Some(chrome) = &compact {
+        if let Some(a) = account_controls(ui, chrome.account) {
+          action = Some(a);
+        }
+        if feed_toggles.is_some() {
+          header_divider(ui);
         }
       }
-      if segmented(ui, &[(Icon::SquareCheck, if t.selecting { "Exit selection" } else { "Select items" }, t.selecting)]).is_some() {
-        action = Some(ShellAction::ToggleSelect);
+      if let Some(t) = feed_toggles {
+        if let Some(m) = view_toggle(ui, t.mode) {
+          action = Some(ShellAction::SetViewMode(m));
+        }
+        if let Some(playing) = t.autoplay {
+          // Right-to-left: stills first so "play" ends up on the left.
+          if let Some(i) = segmented(ui, &[(Icon::Image, "Still thumbnails", !playing), (Icon::Play, "Play video previews", playing)]) {
+            action = Some(ShellAction::SetAutoplay(i == 1));
+          }
+        }
+        if segmented(ui, &[(Icon::SquareCheck, if t.selecting { "Exit selection" } else { "Select items" }, t.selecting)]).is_some() {
+          action = Some(ShellAction::ToggleSelect);
+        }
       }
     });
   }

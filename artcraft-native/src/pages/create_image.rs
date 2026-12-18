@@ -14,7 +14,7 @@ use crate::backend::{EnqueueMeta, Modality};
 use crate::feed::store::FeedStore;
 use crate::feed::types::MediaKind;
 use crate::models::{DEFAULT_IMAGE_MODEL, DEFAULT_PROMPT_MAX, ModelInfo};
-use crate::pages::common::{self, AppRequest, CostState, Env};
+use crate::pages::common::{self, AppRequest, CostState, Env, FilePickTarget};
 use crate::pages::toolbar;
 use crate::prompt_box::deck::{DeckAction, DeckLimits};
 use crate::prompt_box::model_selector::model_selector;
@@ -146,8 +146,12 @@ impl CreateImagePage {
       PromptBoxAction::Deck(deck) => match deck {
         DeckAction::Upload { .. } => {
           let free = max_images.saturating_sub(self.refs.images.len());
-          for path in common::pick_files(&[RefKind::Image], free > 1).into_iter().take(free) {
-            common::upload_path(env, &mut self.refs, &path, RefKind::Image, ImageSlot::Reference);
+          if env.has_file_dialog || cfg!(target_env = "ohos") {
+            env.requests.push(AppRequest::PickFiles { kinds: vec![RefKind::Image], multiple: free > 1, target: FilePickTarget::ImageRefs { max_images } });
+          } else {
+            for path in common::pick_files(&[RefKind::Image], free > 1).into_iter().take(free) {
+              common::upload_path(env, &mut self.refs, &path, RefKind::Image, ImageSlot::Reference);
+            }
           }
         },
         DeckAction::Library { kind, slot } => {

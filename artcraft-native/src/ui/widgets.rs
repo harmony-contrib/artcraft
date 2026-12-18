@@ -354,7 +354,7 @@ pub fn hud_link(ui: &mut Ui, text: &str, url: &str) -> Response {
   ui.painter().galley_with_override_text_color(rect.min, galley, color);
   let resp = resp.on_hover_text(url).on_hover_cursor(egui::CursorIcon::PointingHand);
   if resp.clicked() {
-    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    crate::services::open_url_or_log(ui.ctx(), url);
   }
   resp
 }

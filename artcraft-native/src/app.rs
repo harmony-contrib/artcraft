@@ -2,10 +2,11 @@
 //! waiting for them and page requests to the services that fulfil them.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use crate::{eframe, Branding};
+use crate::{Branding, FileDialogAnswer, FileDialogKind, FileDialogRequest, Services, eframe};
 
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
@@ -27,13 +28,14 @@ use crate::overlays::lightbox::{Lightbox, LightboxAction, fit_inside};
 use crate::overlays::providers::{AccountAction, AccountsView, SetupAction, setup_dialog};
 #[cfg(not(target_env = "ohos"))]
 use crate::overlays::providers::{LoginEvent, MidjourneyLogin};
-use crate::pages::common::{self, AppRequest, Env, FeedKey};
+use crate::pages::common::{self, AppRequest, Env, FeedKey, FilePickTarget};
 use crate::pages::create_audio::{AudioSettings, CreateAudioPage};
 use crate::pages::create_image::{CreateImagePage, ImageSettings};
 use crate::pages::create_video::{CreateVideoPage, VideoSettings};
 use crate::pages::other;
-use crate::prompt_box::refs::{RefKind, RefMedia, References};
-use crate::shell::{self, Account, FeedToggles, Page, ShellAction};
+use crate::prompt_box::refs::{ImageSlot, RefKind, RefMedia, References};
+use crate::services;
+use crate::shell::{self, Account, CompactChrome, FeedToggles, Page, ShellAction};
 use crate::theme;
 use crate::ui::toast::Toasts;
 use crate::ui::{widgets, window};
@@ -42,7 +44,7 @@ use crate::ui::{widgets, window};
 /// borrowed mutably alongside it).
 macro_rules! env {
   ($app:ident, $ctx:expr) => {
-    Env { ctx: $ctx.clone(), backend: &$app.backend, cache: &mut $app.cache, audio: &mut $app.player, toasts: &mut $app.toasts, catalog: &$app.catalog, signed_in: $app.user.is_some(), enter_to_generate: $app.enter_to_generate, view_mode: $app.view_mode, autoplay: $app.autoplay, ratios: &mut $app.ratios, prompts: &$app.prompts, requests: &mut $app.requests, characters: &$app.characters }
+    Env { ctx: $ctx.clone(), backend: &$app.backend, cache: &mut $app.cache, audio: &mut $app.player, toasts: &mut $app.toasts, catalog: &$app.catalog, signed_in: $app.user.is_some(), enter_to_generate: $app.enter_to_generate, view_mode: $app.view_mode, autoplay: $app.autoplay, ratios: &mut $app.ratios, prompts: &$app.prompts, requests: &mut $app.requests, characters: &$app.characters, has_file_dialog: $app.services.file_dialog.is_some() }
   };
 }
 
@@ -75,8 +77,23 @@ impl Default for Saved {
   }
 }
 
+enum PendingDialogTarget {
+  PickFiles(FilePickTarget),
+  CharacterReference,
+  DownloadSingle { url: String },
+  DownloadFolder { items: Vec<(String, String)> },
+}
+
+struct PendingFileDialog {
+  rx: mpsc::Receiver<FileDialogAnswer>,
+  target: PendingDialogTarget,
+}
+
 pub struct ArtcraftApp {
+  ctx: egui::Context,
   branding: Branding,
+  /// Optional platform services supplied by the embedding host (file picker, URL opener).
+  pub services: Services,
   brand_icon: egui::TextureHandle,
   backend: Backend,
   cache: MediaCache,
@@ -119,6 +136,7 @@ pub struct ArtcraftApp {
   fal_key_input: String,
   preview: Option<String>,
   requests: Vec<AppRequest>,
+  pending_dialogs: Vec<PendingFileDialog>,
   screenshot: Option<ScreenshotRequest>,
   next_poll: f64,
   next_credits: f64,
@@ -157,7 +175,9 @@ impl ArtcraftApp {
     }
     backend.refresh_session();
     let mut app = Self {
+      ctx: cc.egui_ctx.clone(),
       branding,
+      services: Services::default(),
       brand_icon,
       cache,
       player,
@@ -193,6 +213,7 @@ impl ArtcraftApp {
       fal_key_input: String::new(),
       preview: None,
       requests: Vec::new(),
+      pending_dialogs: Vec::new(),
       screenshot: ScreenshotRequest::from_env(),
       next_poll: 0.0,
       next_credits: CREDITS_INTERVAL,
@@ -207,6 +228,13 @@ impl ArtcraftApp {
       _ => {},
     }
     app
+  }
+
+  /// Attaches host platform services (non-blocking file picker and URL opener).
+  pub fn with_services(mut self, services: Services) -> Self {
+    services::sync_open_url(&self.ctx, services.open_url.clone());
+    self.services = services;
+    self
   }
 
   /// Runs one frame inside an active egui pass. The host handles platform output and storage.
@@ -453,6 +481,10 @@ impl ArtcraftApp {
         self.backend.load_library("picker".to_owned(), user.username.clone(), picker.media_class(), 0);
         self.picker = Some(picker);
       },
+      AppRequest::PickFiles { kinds, multiple, target } => {
+        let req = FileDialogRequest { kind: if multiple { FileDialogKind::OpenMany } else { FileDialogKind::Open }, title: None, filters: common::file_dialog_filters(&kinds), directory: None, file_name: None };
+        self.start_file_dialog(req, PendingDialogTarget::PickFiles(target));
+      },
       AppRequest::MakeVideo { token } => {
         let Some(item) = self.find_item(&token) else {
           return;
@@ -495,11 +527,15 @@ impl ArtcraftApp {
         self.characters_modal = Some(CharactersModal::new());
       },
       AppRequest::PlayExternally(url) => {
-        #[cfg(target_env = "ohos")]
-        ctx.open_url(egui::OpenUrl::new_tab(&url));
-        #[cfg(not(target_env = "ohos"))]
-        if let Err(err) = open::that(&url) {
-          self.toasts.error(format!("Couldn't open the file: {err}"));
+        if self.services.open_url.is_some() || cfg!(target_env = "ohos") {
+          if let Err(err) = services::open_url(ctx, &url) {
+            self.toasts.error(format!("Couldn't open the file: {err}"));
+          }
+        } else {
+          #[cfg(not(target_env = "ohos"))]
+          if let Err(err) = open::that(&url) {
+            self.toasts.error(format!("Couldn't open the file: {err}"));
+          }
         }
       },
       AppRequest::LoadMoreLibrary(key) => {
@@ -529,11 +565,119 @@ impl ArtcraftApp {
     }
   }
 
-  #[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
+  fn start_file_dialog(&mut self, request: FileDialogRequest, target: PendingDialogTarget) {
+    let Some(handler) = &self.services.file_dialog else {
+      self.toasts.error("File picking requires a native file picker from the host.");
+      return;
+    };
+    let rx = handler(request);
+    self.pending_dialogs.push(PendingFileDialog { rx, target });
+  }
+
+  fn poll_file_dialogs(&mut self, ctx: &egui::Context) {
+    let mut ready = Vec::new();
+    let mut i = 0;
+    while i < self.pending_dialogs.len() {
+      match self.pending_dialogs[i].rx.try_recv() {
+        Ok(answer) => {
+          let pending = self.pending_dialogs.swap_remove(i);
+          ready.push((pending.target, answer));
+        },
+        Err(mpsc::TryRecvError::Disconnected) => {
+          self.pending_dialogs.swap_remove(i);
+        },
+        Err(mpsc::TryRecvError::Empty) => {
+          i += 1;
+        },
+      }
+    }
+    for (target, answer) in ready {
+      self.apply_file_dialog_answer(ctx, target, answer);
+    }
+  }
+
+  fn apply_file_dialog_answer(&mut self, ctx: &egui::Context, target: PendingDialogTarget, answer: FileDialogAnswer) {
+    let paths = match answer {
+      Ok(paths) => paths,
+      Err(err) => {
+        self.toasts.error(format!("File dialog failed: {err}"));
+        return;
+      },
+    };
+    if paths.is_empty() {
+      return;
+    }
+    match target {
+      PendingDialogTarget::PickFiles(FilePickTarget::ImageRefs { max_images }) => {
+        let free = max_images.saturating_sub(self.image.refs.images.len());
+        let mut env = env!(self, ctx);
+        for path in paths.into_iter().take(free) {
+          common::upload_path(&mut env, &mut self.image.refs, &path, RefKind::Image, ImageSlot::Reference);
+        }
+      },
+      PendingDialogTarget::PickFiles(FilePickTarget::VideoRefs { slot }) => {
+        let mut env = env!(self, ctx);
+        self.video.add_picked_files(&mut env, &paths, slot);
+      },
+      PendingDialogTarget::PickFiles(FilePickTarget::AudioRefs) => {
+        let mut env = env!(self, ctx);
+        self.audio.add_picked_audio(&mut env, &paths);
+      },
+      PendingDialogTarget::PickFiles(FilePickTarget::AudioImageRef) => {
+        if let Some(path) = paths.first() {
+          let mut env = env!(self, ctx);
+          self.audio.add_picked_image(&mut env, path);
+        }
+      },
+      PendingDialogTarget::CharacterReference => {
+        if let (Some(modal), Some(path)) = (&mut self.characters_modal, paths.into_iter().next()) {
+          match modal.attach_picked_reference(ctx, &mut self.cache, path) {
+            CharactersAction::Upload { ref_id, path } => self.backend.upload_file(ref_id, RefKind::Image, path),
+            CharactersAction::Toast(message) => self.toasts.error(message),
+            _ => {},
+          }
+        }
+      },
+      PendingDialogTarget::DownloadSingle { url } => {
+        if let Some(path) = paths.into_iter().next() {
+          self.backend.save_url(url, path);
+        }
+      },
+      PendingDialogTarget::DownloadFolder { items } => {
+        if let Some(dir) = paths.into_iter().next() {
+          for (url, name) in items {
+            self.backend.save_url(url, dir.join(name));
+          }
+          for feed in self.feeds_mut() {
+            feed.selecting = false;
+            feed.selected.clear();
+          }
+        }
+      },
+    }
+  }
+
   fn download(&mut self, tokens: &[String]) {
     let items: Vec<FeedItem> = tokens.iter().filter_map(|t| self.find_item(t).cloned()).collect();
+    if items.is_empty() {
+      return;
+    }
+    if self.services.file_dialog.is_some() {
+      match items.as_slice() {
+        [item] => {
+          let req = FileDialogRequest { kind: FileDialogKind::Save, title: Some("Save media".to_owned()), filters: Vec::new(), directory: None, file_name: Some(file_name_for(item)) };
+          self.start_file_dialog(req, PendingDialogTarget::DownloadSingle { url: item.full_url.clone() });
+        },
+        many => {
+          let req = FileDialogRequest { kind: FileDialogKind::Folder, title: Some("Choose download folder".to_owned()), filters: Vec::new(), directory: None, file_name: None };
+          let entries = many.iter().map(|item| (item.full_url.clone(), file_name_for(item))).collect();
+          self.start_file_dialog(req, PendingDialogTarget::DownloadFolder { items: entries });
+        },
+      }
+      return;
+    }
+    #[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
     match items.as_slice() {
-      [] => {},
       [item] => {
         let name = file_name_for(item);
         if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
@@ -552,11 +696,11 @@ impl ArtcraftApp {
         }
       },
     }
-  }
-
-  #[cfg(any(target_env = "ohos", not(feature = "upstream-branding")))]
-  fn download(&mut self, _tokens: &[String]) {
-    self.toasts.error("Saving files requires a native file picker from the host.");
+    #[cfg(any(target_env = "ohos", not(feature = "upstream-branding")))]
+    {
+      let _ = items;
+      self.toasts.error("Saving files requires a native file picker from the host.");
+    }
   }
 
   fn find_item(&self, token: &str) -> Option<&FeedItem> {
@@ -653,21 +797,34 @@ impl ArtcraftApp {
         }
       }
     }
-    ctx.request_repaint_after(Duration::from_secs(1));
+    if let Some(delay) = next_timer_delay(cfg!(target_env = "ohos"), now, self.user.is_some(), self.next_poll, self.next_credits, self.models_retry_at, !self.pending_dialogs.is_empty()) {
+      ctx.request_repaint_after(delay);
+    }
   }
 
-  /// The title bar and the sidebar (both on the window chrome).
+  fn account_view(&self) -> Account<'_> {
+    Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits }
+  }
+
+  /// The title bar (on desktop) and the sidebar (both on the window chrome).
   fn shell(&mut self, ui: &mut Ui) {
-    let account = Account { username: self.user.as_ref().map(|u| u.username.as_str()), display_name: self.user.as_ref().map(|u| u.display_name.as_str()).filter(|n| !n.is_empty()), credits: self.credits };
+    self.shell_with_titlebar(ui, !cfg!(target_env = "ohos"));
+  }
+
+  fn shell_with_titlebar(&mut self, ui: &mut Ui, show_titlebar: bool) {
+    let account = self.account_view();
     let mark = self.brand_icon.clone();
     let mut actions = Vec::new();
     let chrome = egui::Frame::NONE.fill(theme::CHROME);
-    egui::Panel::top("titlebar").exact_size(shell::TITLEBAR_HEIGHT).resizable(false).frame(chrome).show(ui, |ui| {
-      actions.extend(shell::titlebar(ui, &account, &mark, self.branding.name));
-    });
+    if show_titlebar {
+      egui::Panel::top("titlebar").exact_size(shell::TITLEBAR_HEIGHT).resizable(false).frame(chrome).show(ui, |ui| {
+        actions.extend(shell::titlebar(ui, &account, &mark, self.branding.name));
+      });
+    }
     if self.sidebar_open {
+      let top_inset = if show_titlebar { 0.0 } else { f32::from(shell::PANEL_GAP) };
       egui::Panel::left("sidebar").exact_size(shell::SIDEBAR_WIDTH).resizable(false).frame(chrome).show(ui, |ui| {
-        actions.extend(shell::sidebar(ui, self.page, &account));
+        actions.extend(shell::sidebar(ui, self.page, &account, top_inset));
       });
     }
     for action in actions {
@@ -700,9 +857,13 @@ impl ArtcraftApp {
   /// The content panel: inset from the window edges with rounded corners, its header on top
   /// and the page below.
   fn page_ui(&mut self, ui: &mut Ui) {
+    self.page_ui_with_compact_header(ui, cfg!(target_env = "ohos"));
+  }
+
+  fn page_ui_with_compact_header(&mut self, ui: &mut Ui, compact_header: bool) {
     let ctx = ui.ctx().clone();
     let gap = shell::PANEL_GAP;
-    let margin = egui::Margin { left: if self.sidebar_open { 0 } else { gap }, right: gap, top: 0, bottom: gap };
+    let margin = egui::Margin { left: if self.sidebar_open { 0 } else { gap }, right: gap, top: if compact_header { gap } else { 0 }, bottom: gap };
     // Only feeds with videos offer the preview autoplay toggle.
     let toggles = self.page_feed().map(|key| FeedToggles { mode: self.view_mode, selecting: self.feed(key).selecting, autoplay: matches!(key, FeedKey::Video | FeedKey::Library).then_some(self.autoplay) });
     let mut header_action = None;
@@ -712,7 +873,9 @@ impl ArtcraftApp {
       panel.show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         egui::Panel::top("page-header").exact_size(shell::HEADER_HEIGHT).resizable(false).frame(egui::Frame::NONE).show(ui, |ui| {
-          header_action = shell::page_header(ui, self.page, toggles, self.branding.name);
+          let account = self.account_view();
+          let compact = compact_header.then_some(CompactChrome { account: &account, mark: &self.brand_icon });
+          header_action = shell::page_header(ui, self.page, toggles, self.branding.name, compact);
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
           let mut env = env!(self, ctx);
@@ -810,9 +973,11 @@ impl ArtcraftApp {
         None => {},
       }
     }
-    if let Some(modal) = &mut self.characters_modal {
+    if self.characters_modal.is_some() {
       let pending: Vec<String> = self.pending_characters.iter().map(|(_, n)| n.clone()).collect();
-      for action in modal.show(ctx, &self.characters, &pending, &mut self.cache) {
+      let async_file_picker = self.services.file_dialog.is_some() || cfg!(target_env = "ohos");
+      let actions = self.characters_modal.as_mut().map(|modal| modal.show(ctx, &self.characters, &pending, &mut self.cache, async_file_picker)).unwrap_or_default();
+      for action in actions {
         match action {
           CharactersAction::Close => self.characters_modal = None,
           CharactersAction::Select { token, name } => {
@@ -820,6 +985,10 @@ impl ArtcraftApp {
             self.characters_modal = None;
           },
           CharactersAction::Upload { ref_id, path } => self.backend.upload_file(ref_id, RefKind::Image, path),
+          CharactersAction::PickReference => {
+            let req = FileDialogRequest { kind: FileDialogKind::Open, title: Some("Select character reference image".to_owned()), filters: common::file_dialog_filters(&[RefKind::Image]), directory: None, file_name: None };
+            self.start_file_dialog(req, PendingDialogTarget::CharacterReference);
+          },
           CharactersAction::Create { image_token, name, description } => self.backend.create_character(image_token, name, description),
           CharactersAction::Edit { token, name, description } => self.backend.edit_character(token, name, description),
           CharactersAction::Delete { token, name } => self.backend.delete_character(token, name),
@@ -948,11 +1117,15 @@ impl ArtcraftApp {
       },
       LightboxAction::CopyPrompt(text) => self.handle_request(ctx, AppRequest::CopyText(text)),
       LightboxAction::Play(url) => {
-        #[cfg(target_env = "ohos")]
-        ctx.open_url(egui::OpenUrl::new_tab(&url));
-        #[cfg(not(target_env = "ohos"))]
-        if let Err(err) = open::that(&url) {
-          self.toasts.error(format!("Couldn't open the video: {err}"));
+        if self.services.open_url.is_some() || cfg!(target_env = "ohos") {
+          if let Err(err) = services::open_url(ctx, &url) {
+            self.toasts.error(format!("Couldn't open the video: {err}"));
+          }
+        } else {
+          #[cfg(not(target_env = "ohos"))]
+          if let Err(err) = open::that(&url) {
+            self.toasts.error(format!("Couldn't open the video: {err}"));
+          }
         }
       },
     }
@@ -961,6 +1134,8 @@ impl ArtcraftApp {
 
 impl ArtcraftApp {
   fn tick(&mut self, ctx: &egui::Context) {
+    services::sync_open_url(ctx, self.services.open_url.clone());
+    self.poll_file_dialogs(ctx);
     for event in self.backend.drain() {
       self.handle_event(ctx, event);
     }
@@ -969,6 +1144,8 @@ impl ArtcraftApp {
 
   fn draw(&mut self, ui: &mut Ui, frame: Option<&eframe::Frame>) {
     let ctx = ui.ctx().clone();
+    services::sync_open_url(&ctx, self.services.open_url.clone());
+    self.poll_file_dialogs(&ctx);
     self.cache.poll(&ctx);
     if let Some(err) = self.player.poll() {
       self.toasts.error(err);
@@ -1047,8 +1224,24 @@ impl ScreenshotRequest {
   }
 }
 
+/// Next wakeup delay for [`ArtcraftApp::timers`]. On OpenHarmony, returns `None` when idle so the
+/// UI loop sleeps at 0 Hz instead of waking every second and draining battery.
+fn next_timer_delay(ohos: bool, now: f64, signed_in: bool, next_poll: f64, next_credits: f64, models_retry_at: Option<f64>, has_pending_dialogs: bool) -> Option<Duration> {
+  if !ohos {
+    return Some(Duration::from_secs(1));
+  }
+  let mut earliest: Option<f64> = models_retry_at;
+  if signed_in {
+    earliest = Some(earliest.map_or(next_poll, |t| t.min(next_poll)).min(next_credits));
+  }
+  if has_pending_dialogs {
+    let dialog_poll = now + 0.25;
+    earliest = Some(earliest.map_or(dialog_poll, |t| t.min(dialog_poll)));
+  }
+  earliest.map(|deadline| Duration::from_secs_f64((deadline - now).max(0.05)))
+}
+
 /// `artcraft_<token>.<ext>`, the extension taken from the URL.
-#[cfg(all(not(target_env = "ohos"), feature = "upstream-branding"))]
 fn file_name_for(item: &FeedItem) -> String {
   let fallback = match item.kind {
     MediaKind::Image => "png",
@@ -1112,5 +1305,89 @@ mod embedding_tests {
       assert_eq!(std::fs::read_to_string(root.join("credentials/fal.api_key.txt")).unwrap(), "host-test-key");
       assert!(app.brand_icon.size()[0] > 1, "the host PNG was decoded");
     }
+  }
+
+  #[test]
+  fn ohos_timer_delay_is_idle_when_signed_out_and_tracks_deadlines() {
+    // Desktop preserves its 1 Hz timer tick.
+    assert_eq!(next_timer_delay(false, 10.0, false, 15.0, 70.0, None, false), Some(Duration::from_secs(1)));
+    // OHOS sleeps indefinitely (0 Hz) when signed out with no pending retry or file dialog.
+    assert_eq!(next_timer_delay(true, 10.0, false, 15.0, 70.0, None, false), None);
+    // OHOS wakes on the earliest scheduled deadline when signed in.
+    assert_eq!(next_timer_delay(true, 10.0, true, 15.0, 70.0, None, false), Some(Duration::from_secs(5)));
+    // Model retry schedules only until the retry timestamp.
+    assert_eq!(next_timer_delay(true, 10.0, false, 15.0, 70.0, Some(25.0), false), Some(Duration::from_secs(15)));
+    // Active non-blocking file dialogs poll gently until answered.
+    assert_eq!(next_timer_delay(true, 10.0, false, 15.0, 70.0, None, true), Some(Duration::from_millis(250)));
+  }
+
+  #[test]
+  fn compact_header_omits_titlebar_and_routes_host_services() {
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("settings")).unwrap();
+    std::fs::create_dir_all(root.join("credentials")).unwrap();
+    std::fs::write(root.join("settings/env_configs.json"), serde_json::json!({ "storyteller_host": "localhost", "storyteller_port": listener.local_addr().unwrap().port() }).to_string()).unwrap();
+    std::fs::write(root.join("credentials/native_session.json"), r#"{"session":"services-test"}"#).unwrap();
+
+    let opened_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let opened_urls_hook = Arc::clone(&opened_urls);
+    let dialog_requests = Arc::new(Mutex::new(Vec::<FileDialogRequest>::new()));
+    let dialog_requests_hook = Arc::clone(&dialog_requests);
+    let titlebar_delta = Arc::new(Mutex::new(None::<f32>));
+    let titlebar_delta_rec = Arc::clone(&titlebar_delta);
+
+    let mut harness = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+      move |ui, app: &mut Option<ArtcraftApp>| {
+        let Some(app) = app else {
+          let cc = eframe::CreationContext::_new_kittest(ui.ctx().clone());
+          let opened = Arc::clone(&opened_urls_hook);
+          let reqs = Arc::clone(&dialog_requests_hook);
+          let services = Services {
+            file_dialog: Some(Box::new(move |req| {
+              reqs.lock().unwrap().push(req);
+              let (tx, rx) = mpsc::channel();
+              let _ = tx.send(Ok(Vec::new()));
+              rx
+            })),
+            open_url: Some(Arc::new(move |url| {
+              opened.lock().unwrap().push(url.to_owned());
+              Ok(())
+            })),
+          };
+          let mut created = ArtcraftApp::with_branding(&cc, BRANDING, &root).with_services(services);
+          created.page = Page::CreateImage;
+          *app = Some(created);
+          return;
+        };
+        app.tick(ui.ctx());
+        let before = ui.available_rect_before_wrap().top();
+        app.shell_with_titlebar(ui, false);
+        let after = ui.available_rect_before_wrap().top();
+        *titlebar_delta_rec.lock().unwrap() = Some(after - before);
+        app.page_ui_with_compact_header(ui, true);
+      },
+      None,
+    );
+    harness.run_steps(2);
+    // Compact OHOS mode skips the 40px window title bar so the shell consumes 0px vertically.
+    assert_eq!(*titlebar_delta.lock().unwrap(), Some(0.0));
+    assert!(harness.query_all_by_label("Sign in").next().is_some(), "Sign in action must remain accessible");
+
+    // Verify open_url hook is active on the context and receives PlayExternally requests.
+    services::open_url(&harness.ctx, "https://example.com/test").unwrap();
+    assert_eq!(opened_urls.lock().unwrap().as_slice(), ["https://example.com/test"]);
+
+    // Verify async file_dialog hook receives PickFiles requests without blocking.
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut().as_mut().unwrap();
+    app.handle_request(&ctx, AppRequest::PickFiles { kinds: vec![RefKind::Image], multiple: true, target: FilePickTarget::ImageRefs { max_images: 4 } });
+    assert_eq!(dialog_requests.lock().unwrap().len(), 1);
+    assert_eq!(dialog_requests.lock().unwrap()[0].kind, FileDialogKind::OpenMany);
+    app.poll_file_dialogs(&ctx);
+    assert!(app.pending_dialogs.is_empty());
   }
 }

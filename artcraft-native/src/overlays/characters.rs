@@ -46,6 +46,8 @@ pub enum CharactersAction {
     ref_id: u64,
     path: PathBuf,
   },
+  /// Ask the app to launch a non-blocking host image picker for the new character reference.
+  PickReference,
   Create {
     image_token: String,
     name: String,
@@ -86,7 +88,23 @@ impl CharactersModal {
     })
   }
 
-  pub fn show(&mut self, ctx: &egui::Context, characters: &[Character], pending: &[String], cache: &mut MediaCache) -> Vec<CharactersAction> {
+  /// Begins uploading a character reference image chosen by an asynchronous host file picker.
+  pub fn attach_picked_reference(&mut self, ctx: &egui::Context, cache: &mut MediaCache, path: PathBuf) -> CharactersAction {
+    match std::fs::read(&path) {
+      Ok(bytes) => {
+        let mut img = RefMedia::uploading(RefKind::Image, None);
+        let key = format!("local://{}", img.id);
+        cache.insert_bytes(ctx, &key, Arc::from(bytes));
+        img.preview = Some(key);
+        let ref_id = img.id;
+        self.image = Some(img);
+        CharactersAction::Upload { ref_id, path }
+      },
+      Err(err) => CharactersAction::Toast(format!("Failed to upload {}: {err}", crate::pages::common::file_name(&path))),
+    }
+  }
+
+  pub fn show(&mut self, ctx: &egui::Context, characters: &[Character], pending: &[String], cache: &mut MediaCache, async_file_picker: bool) -> Vec<CharactersAction> {
     let mut actions = Vec::new();
     let width = (ctx.content_rect().width() - 80.0).min(760.0);
     let close = widgets::modal(ctx, Id::new("characters"), width, |ui| match self.view.clone() {
@@ -95,7 +113,7 @@ impl CharactersModal {
         Some(c) => self.edit(ui, c, cache, &mut actions),
         None => self.view = View::List,
       },
-      View::Create => self.create(ui, cache, &mut actions),
+      View::Create => self.create(ui, cache, async_file_picker, &mut actions),
     });
     if close && self.confirm_delete.is_none() {
       actions.push(CharactersAction::Close);
@@ -237,7 +255,7 @@ impl CharactersModal {
     });
   }
 
-  fn create(&mut self, ui: &mut Ui, cache: &mut MediaCache, actions: &mut Vec<CharactersAction>) {
+  fn create(&mut self, ui: &mut Ui, cache: &mut MediaCache, async_file_picker: bool, actions: &mut Vec<CharactersAction>) {
     self.header(ui, "New Character", true, actions);
     ui.horizontal_top(|ui| {
       ui.vertical(|ui| {
@@ -260,18 +278,10 @@ impl CharactersModal {
           },
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-          if let Some(path) = crate::pages::common::pick_files(&[RefKind::Image], false).into_iter().next() {
-            match std::fs::read(&path) {
-              Ok(bytes) => {
-                let mut img = RefMedia::uploading(RefKind::Image, None);
-                let key = format!("local://{}", img.id);
-                cache.insert_bytes(ui.ctx(), &key, Arc::from(bytes));
-                img.preview = Some(key);
-                actions.push(CharactersAction::Upload { ref_id: img.id, path });
-                self.image = Some(img);
-              },
-              Err(err) => actions.push(CharactersAction::Toast(format!("Failed to upload {}: {err}", crate::pages::common::file_name(&path)))),
-            }
+          if async_file_picker {
+            actions.push(CharactersAction::PickReference);
+          } else if let Some(path) = crate::pages::common::pick_files(&[RefKind::Image], false).into_iter().next() {
+            actions.push(self.attach_picked_reference(ui.ctx(), cache, path));
           }
         }
       });
@@ -366,7 +376,7 @@ mod tests {
           s.fonts_ready = true;
           return;
         }
-        let actions = s.modal.show(ui.ctx(), &s.characters, &[], &mut s.cache);
+        let actions = s.modal.show(ui.ctx(), &s.characters, &[], &mut s.cache, false);
         s.actions.extend(actions.iter().map(|a| format!("{a:?}")));
       },
       state,

@@ -38,11 +38,11 @@ impl AudioPlayer {
   }
 
   pub fn toggle(&mut self, ctx: &egui::Context, _key: &str, url: &str) {
-    ctx.open_url(egui::OpenUrl::new_tab(url));
+    crate::services::open_url_or_log(ctx, url);
   }
 
   pub fn toggle_track(&mut self, ctx: &egui::Context, url: &str) {
-    ctx.open_url(egui::OpenUrl::new_tab(url));
+    crate::services::open_url_or_log(ctx, url);
   }
 
   pub fn seek_track(&mut self, ctx: &egui::Context, url: &str, _secs: f32) {

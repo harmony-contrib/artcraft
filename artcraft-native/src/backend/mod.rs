@@ -315,11 +315,13 @@ impl Backend {
       };
       let _ = tx.send(Event::DeviceLogin { url: challenge.verification_url.clone(), code: challenge.confirmation_code.clone() });
       #[cfg(not(target_env = "ohos"))]
-      if let Err(err) = open::that(&challenge.verification_url) {
+      if crate::services::has_open_url(&this.ctx) {
+        crate::services::open_url_or_log(&this.ctx, &challenge.verification_url);
+      } else if let Err(err) = open::that(&challenge.verification_url) {
         warn!("Couldn't open the browser: {err}");
       }
       #[cfg(target_env = "ohos")]
-      this.ctx.open_url(egui::OpenUrl::new_tab(&challenge.verification_url));
+      crate::services::open_url_or_log(&this.ctx, &challenge.verification_url);
       let interval = Duration::from_secs(u64::from(challenge.poll_interval_seconds.max(1)));
       loop {
         tokio::time::sleep(interval).await;
